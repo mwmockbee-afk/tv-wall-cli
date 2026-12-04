@@ -1,0 +1,5 @@
+{
+  "center": { "ip": "192.168.1.100", "key": "YOUR_WEBOS_CLIENT_KEY", "mac": "AA:BB:CC:DD:EE:01" },
+  "left":   { "ip": "192.168.1.101", "key": "YOUR_WEBOS_CLIENT_KEY", "mac": "AA:BB:CC:DD:EE:02" },
+  "right":  { "ip": "192.168.1.102", "key": "YOUR_WEBOS_CLIENT_KEY", "mac": "AA:BB:CC:DD:EE:03" }
+}

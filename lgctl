@@ -1,0 +1,121 @@
+#!/home/michael_mockbee/.local/share/pipx/venvs/bscpylgtv/bin/python
+import asyncio, json, os, ssl, subprocess, sys, websockets
+
+CFG_PATH = os.path.expanduser("~/.config/lgctl/tvs.json")
+with open(CFG_PATH) as f:
+    TVS = json.load(f)
+
+MANIFEST = {
+    "manifestVersion": 1,
+    "permissions": [
+        "LAUNCH", "LAUNCH_WEBAPP", "APP_TO_APP", "CLOSE", "TEST_OPEN",
+        "TEST_PROTECTED", "CONTROL_AUDIO", "CONTROL_DISPLAY", "CONTROL_INPUT_JOYSTICK",
+        "CONTROL_INPUT_MEDIA_RECORDING", "CONTROL_INPUT_MEDIA_PLAYBACK", "CONTROL_INPUT_TV",
+        "CONTROL_POWER", "READ_APP_STATUS", "READ_CURRENT_CHANNEL", "READ_INPUT_DEVICE_LIST",
+        "READ_NETWORK_STATE", "READ_RUNNING_APPS", "READ_TV_CHANNEL_LIST", "WRITE_NOTIFICATION_TOAST",
+        "READ_POWER_STATE", "READ_COUNTRY_INFO", "CONTROL_MOUSE_AND_KEYBOARD"
+    ]
+}
+
+ENDPOINTS = {
+    "vol_up":   ("ssap://audio/volumeUp", {}),
+    "vol_down": ("ssap://audio/volumeDown", {}),
+    "get_vol":  ("ssap://audio/getVolume", {}),
+    "mute":     ("ssap://audio/setMute", {"mute": True}),
+    "unmute":   ("ssap://audio/setMute", {"mute": False}),
+    "ch_up":    ("ssap://tv/channelUp", {}),
+    "ch_down":  ("ssap://tv/channelDown", {}),
+    "off":      ("ssap://system/turnOff", {}),
+    "tv":       ("ssap://system.launcher/launch", {"id": "com.webos.app.livetv"}),
+    "hdmi1":    ("ssap://system.launcher/launch", {"id": "com.webos.app.hdmi1"}),
+    "hdmi2":    ("ssap://system.launcher/launch", {"id": "com.webos.app.hdmi2"}),
+    "hdmi3":    ("ssap://system.launcher/launch", {"id": "com.webos.app.hdmi3"}),
+    "youtube":  ("ssap://system.launcher/launch", {"id": "youtube.leanback.v4"}),
+    "netflix":  ("ssap://system.launcher/launch", {"id": "netflix"}),
+    "prime":    ("ssap://system.launcher/launch", {"id": "amazon"}),
+    "inputs":   ("ssap://tv/getExternalInputList", {}),
+    "apps":     ("ssap://com.webos.applicationManager/listLaunchPoints", {}),
+}
+
+async def send_one(name, info, uri, payload, cmd, steps):
+    if cmd == "on":
+        if info.get("mac"):
+            subprocess.run(["wakeonlan", "-i", "192.168.7.255", info["mac"]], check=False)
+        return
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    for attempt in range(3):
+        try:
+            async with websockets.connect(f"wss://{info['ip']}:3001", ssl=ctx, open_timeout=5) as ws:
+                await ws.send(json.dumps({
+                    "type": "register",
+                    "id": "reg_0",
+                    "payload": {"pairingType": "PROMPT", "client-key": info["key"], "manifest": MANIFEST}
+                }))
+                reg = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
+                if reg.get("payload", {}).get("pairingType") == "PROMPT":
+                    print(f">>> CLICK ACCEPT ON THE {name.upper()} LG TV NOW <<<")
+                    reg = json.loads(await asyncio.wait_for(ws.recv(), timeout=30))
+                if reg.get("type") != "registered":
+                    print(f"[{name}] Auth failed:", reg)
+                    return
+                for i in range(steps):
+                    await ws.send(json.dumps({"type": "request", "id": f"req_{i}", "uri": uri, "payload": payload}))
+                    resp = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
+                    if i == steps - 1:
+                        if cmd == "apps":
+                            print(f"=== {name.upper()} ===")
+                            for app in resp.get("payload", {}).get("launchPoints", []):
+                                print(f"  {app.get('title')}: {app.get('id')}")
+                        elif cmd in ("get_vol", "inputs"):
+                            print(f"[{name}]", json.dumps(resp.get("payload", resp)))
+            return
+        except websockets.exceptions.ConnectionClosedError as e:
+            if "Try Again Later" in str(e) and attempt < 2:
+                await asyncio.sleep(1.5)
+                continue
+            print(f"[{name}] Error:", e)
+            return
+        except Exception as e:
+            print(f"[{name}] Error:", e)
+            return
+
+async def main():
+    args = sys.argv[1:]
+    if not args:
+        targets, cmd, arg = list(TVS.keys()), "get_vol", None
+    elif args[0] in TVS:
+        targets = [args[0]]
+        cmd = args[1] if len(args) > 1 else "get_vol"
+        arg = " ".join(args[2:]) if len(args) > 2 else None
+    elif args[0] == "all":
+        targets = list(TVS.keys())
+        cmd = args[1] if len(args) > 1 else "get_vol"
+        arg = " ".join(args[2:]) if len(args) > 2 else None
+    else:
+        targets = ["center"]
+        cmd = args[0]
+        arg = " ".join(args[1:]) if len(args) > 1 else None
+
+    steps = 1
+    if cmd == "on":
+        uri, payload = None, None
+    elif cmd == "ch" and arg:
+        uri, payload = "ssap://tv/openChannel", {"channelNumber": str(arg)}
+    elif cmd == "app" and arg:
+        uri, payload = "ssap://system.launcher/launch", {"id": str(arg)}
+    elif cmd == "toast" and arg:
+        uri, payload = "ssap://system.notifications/createToast", {"message": str(arg)}
+    elif cmd in ENDPOINTS:
+        uri, payload = ENDPOINTS[cmd]
+        if cmd in ("vol_up", "vol_down") and arg:
+            steps = int(arg)
+    else:
+        print(f"Unknown command: {cmd}")
+        sys.exit(1)
+
+    await asyncio.gather(*(send_one(t, TVS[t], uri, payload, cmd, steps) for t in targets))
+
+if __name__ == "__main__":
+    asyncio.run(main())
